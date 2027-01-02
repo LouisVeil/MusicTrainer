@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Music Trainer</title>
+  <link rel="stylesheet" href="css/music-trainer.css" />
+</head>
+<body>
+  <div class="mt-app" id="music-trainer-app">
+    <header class="mt-header">
+      <div class="mt-brand">
+        <svg class="mt-logo" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <rect x="2" y="10" width="2" height="4" rx="1" fill="#1e56d9" />
+          <rect x="6" y="7" width="2" height="10" rx="1" fill="#1e56d9" />
+          <rect x="10" y="3" width="2" height="18" rx="1" fill="#1e56d9" />
+          <rect x="14" y="6" width="2" height="12" rx="1" fill="#1e56d9" />
+          <rect x="18" y="9" width="2" height="6" rx="1" fill="#1e56d9" />
+        </svg>
+        <h1 class="mt-title">Music Trainer</h1>
+      </div>
+
+      <div class="mt-radio-group" id="mode-group" role="radiogroup" aria-label="Display Mode">
+        <button type="button" class="mt-radio-pill" data-value="notes"><span class="mt-dot"></span>Notes</button>
+        <button type="button" class="mt-radio-pill active" data-value="chords"><span class="mt-dot"></span>Chords</button>
+        <button type="button" class="mt-radio-pill" data-value="scales"><span class="mt-dot"></span>Scales</button>
+        <button type="button" class="mt-radio-pill" data-value="quiz"><span class="mt-dot"></span>Quiz</button>
+        <button type="button" class="mt-radio-pill" data-value="play"><span class="mt-dot"></span>Practice</button>
+      </div>
+    </header>
+
+    <div class="mt-subtoolbar">
+      <div class="mt-radio-group" id="view-group" role="radiogroup" aria-label="Diagram View">
+        <button type="button" class="mt-radio-pill" data-value="box"><span class="mt-dot"></span>Box</button>
+        <button type="button" class="mt-radio-pill active" data-value="neck"><span class="mt-dot"></span>Neck</button>
+        <button type="button" class="mt-radio-pill" data-value="both"><span class="mt-dot"></span>Both</button>
+      </div>
+
+      <div class="mt-radio-group" id="label-group" role="radiogroup" aria-label="Marker Labels">
+        <button type="button" class="mt-radio-pill active" data-value="notes"><span class="mt-dot"></span>Notes</button>
+        <button type="button" class="mt-radio-pill" data-value="deg"><span class="mt-dot"></span>Degrees</button>
+        <button type="button" class="mt-radio-pill" data-value="fingers"><span class="mt-dot"></span>Fingers</button>
+      </div>
+    </div>
+
+    <div class="mt-root-bar" id="root-group" role="radiogroup" aria-label="Root Note"></div>
+    <main class="mt-stage" id="mt-stage"></main>
+    <section class="mt-controls" id="mt-controls"></section>
+  </div>
+
+  <script src="js/music-trainer.js"></script>
+</body>
+</html>

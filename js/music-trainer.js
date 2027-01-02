@@ -331,6 +331,9 @@ window.MusicTrainerBoard = (() => {
     quizLevel: 1,              // 1 | 2 | 3 | 4
     quizQuality: "both",       // major | minor | both
     quizTriadGroup: "all",     // "1" | "2" | "3" | "4" | "all"
+    quizFretMode: "all",       // "all" | "range"
+    quizFretMin: 0,
+    quizFretMax: 5,
     quizTimerActive: false,
     quizIntervalSec: 5,
     quizTimeLeft: 5,
@@ -757,6 +760,16 @@ window.MusicTrainerBoard = (() => {
       svg += `<text x="${sx + sw / 2}" y="${topPad - 7}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e56d9">${win.label}</text>`;
     }
 
+    // Optional Quiz Fret Range Highlight Zone
+    if (state.mode === "quiz" && (state.quizType === "find_note" || state.quizType === "strike_note") && state.quizFretMode === "range") {
+      const fMin = Math.min(state.quizFretMin, state.quizFretMax);
+      const fMax = Math.max(state.quizFretMin, state.quizFretMax);
+      const sx = fMin === 0 ? leftPad - 32 : leftPad + (fMin - 1) * fretWidth;
+      const ex = fMax === 0 ? leftPad : leftPad + fMax * fretWidth;
+      svg += `<rect x="${sx}" y="${topPad - 4}" width="${ex - sx}" height="${gridH + 8}" rx="6" fill="rgba(30, 86, 217, 0.08)" stroke="#1e56d9" stroke-width="1.5" stroke-dasharray="4 3" />`;
+      svg += `<text x="${(sx + ex) / 2}" y="${topPad - 7}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e56d9">Frets ${fMin}–${fMax}</text>`;
+    }
+
     Array.of(3, 5, 7, 9, 15).forEach(fn => {
       svg += `<circle cx="${leftPad + (fn - 0.5) * fretWidth}" cy="${topPad + gridH / 2}" r="4.5" fill="#c2c8d1" />`;
     });
@@ -1018,27 +1031,72 @@ window.MusicTrainerBoard = (() => {
     if (state.quizVoiceActive) {
       state.quizVoiceActive = false;
       lastHeardText = "";
-      if (speechRec) speechRec.stop();
+      if (voiceDebounceTimer) clearTimeout(voiceDebounceTimer);
+      if (speechRec) {
+        try { speechRec.abort(); } catch (_) {}
+        speechRec = null;
+      }
       renderControls();
       return;
     }
     state.quizVoiceActive = true;
-    speechRec = new SpeechRec();
-    speechRec.continuous = true;
-    speechRec.interimResults = false;
-    speechRec.lang = "en-US";
-    speechRec.onresult = ev => {
-      const last = ev.results[ev.results.length - 1];
-      if (!last || !last.isFinal) return;
-      parseSpokenQuizInput(last[0].transcript);
-    };
-    speechRec.onend = () => {
-      if (state.quizVoiceActive && state.mode === "quiz") {
-        try { speechRec.start(); } catch (_) {}
+    lastHeardText = "";
+
+    const startListener = () => {
+      if (!state.quizVoiceActive || state.mode !== "quiz") return;
+      const rec = new SpeechRec();
+      speechRec = rec;
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.lang = "en-US";
+
+      rec.onresult = ev => {
+        if (!state.quizVoiceActive || state.mode !== "quiz") return;
+        const last = ev.results[ev.results.length - 1];
+        if (!last || !last[0]) return;
+        const transcript = last[0].transcript;
+
+        const heardEl = document.getElementById("quiz-heard-badge");
+        if (heardEl) heardEl.textContent = `Heard: "${transcript.trim()}"`;
+
+        if (voiceDebounceTimer) clearTimeout(voiceDebounceTimer);
+        if (last.isFinal) {
+          parseSpokenQuizInput(transcript);
+        } else {
+          voiceDebounceTimer = setTimeout(() => {
+            if (state.quizVoiceActive && state.mode === "quiz") {
+              parseSpokenQuizInput(transcript);
+            }
+          }, 400);
+        }
+      };
+
+      rec.onerror = ev => {
+        if (ev.error === "no-speech" || ev.error === "aborted") return;
+        state.quizVoiceActive = false;
+        speechRec = null;
+        state.quizFeedback = { pass: false, msg: `Voice error: ${ev.error}` };
+        renderControls();
+      };
+
+      rec.onend = () => {
+        if (state.quizVoiceActive && state.mode === "quiz" && speechRec === rec) {
+          setTimeout(startListener, 120);
+        }
+      };
+
+      try {
+        rec.start();
+      } catch (err) {
+        state.quizVoiceActive = false;
+        state.quizFeedback = { pass: false, msg: `Mic start failed: ${err.message}` };
+        renderControls();
       }
     };
-    speechRec.start();
+
     renderControls();
+    startListener();
   }
 
   function generateQuizQuestion() {
@@ -1047,8 +1105,12 @@ window.MusicTrainerBoard = (() => {
     state.quizPickedRoot = null;
     const randInt = n => Math.floor(Math.random() * n);
 
+    const fMin = state.quizFretMode === "range" ? Math.max(0, Math.min(16, Math.min(state.quizFretMin, state.quizFretMax))) : 0;
+    const fMax = state.quizFretMode === "range" ? Math.max(0, Math.min(16, Math.max(state.quizFretMin, state.quizFretMax))) : 16;
+
     if (state.quizType === "find_note") {
-      const s = randInt(6), fret = randInt(16);
+      const s = randInt(6);
+      const fret = fMin + randInt(fMax - fMin + 1);
       const ans = NOTES[(STRING_TUNING[s] + fret) % 12];
       state.quizQuestion = {
         prompt: `Identify the highlighted note on String ${s + 1} (${STRING_LABELS[s]}), Fret ${fret}:`,
@@ -1059,10 +1121,13 @@ window.MusicTrainerBoard = (() => {
         markers: Array.of({ s, fret, isRoot: true, text: "?" })
       };
     } else if (state.quizType === "strike_note") {
-      const s = randInt(6), targetPc = randInt(12);
+      const s = randInt(6);
+      const fret = fMin + randInt(fMax - fMin + 1);
+      const targetPc = (STRING_TUNING[s] + fret) % 12;
       const strDisplay = s === 0 ? "e (1st)" : s === 5 ? "E (6th)" : STRING_LABELS[s];
+      const rangeTag = state.quizFretMode === "range" ? ` (Frets ${fMin}–${fMax})` : "";
       state.quizQuestion = {
-        prompt: `<span style="color:var(--mt-muted);font-weight:500;">Click <strong style="color:var(--mt-text);font-weight:700;">${NOTES[targetPc]}</strong> on string <strong style="color:var(--mt-text);font-weight:700;">${strDisplay}</strong></span>`,
+        prompt: `<span style="color:var(--mt-muted);font-weight:500;">Click <strong style="color:var(--mt-text);font-weight:700;">${NOTES[targetPc]}</strong> on string <strong style="color:var(--mt-text);font-weight:700;">${strDisplay}</strong>${rangeTag}</span>`,
         targetS: s,
         targetPc,
         displayAnswer: `${NOTES[targetPc]} on string ${strDisplay}`,
@@ -1338,6 +1403,25 @@ window.MusicTrainerBoard = (() => {
         { id: "name_triad", label: "Triad Shapes" }
       );
       const isShapeQuiz = state.quizType === "name_caged" || state.quizType === "name_triad";
+      const isNoteQuiz = state.quizType === "find_note" || state.quizType === "strike_note";
+      const fretRangeFilterHtml = isNoteQuiz ? `
+        <div class="mt-action-row">
+          <div class="mt-radio-group" role="radiogroup" aria-label="Fret Range">
+            <button type="button" class="mt-radio-pill ${state.quizFretMode === "all" ? "active" : ""}" data-qfretmode="all"><span class="mt-dot"></span>All Frets</button>
+            <button type="button" class="mt-radio-pill ${state.quizFretMode === "range" ? "active" : ""}" data-qfretmode="range"><span class="mt-dot"></span>Frets X to Y</button>
+          </div>
+          ${state.quizFretMode === "range" ? `
+            <label class="mt-slider-wrap">From:
+              <select class="mt-select" id="quiz-fret-min" style="width:auto;padding:5px 10px;">
+                ${Array.from({ length: 17 }, (_, i) => `<option value="${i}" ${state.quizFretMin === i ? "selected" : ""}>${i}</option>`).join("")}
+              </select>
+            </label>
+            <label class="mt-slider-wrap">To:
+              <select class="mt-select" id="quiz-fret-max" style="width:auto;padding:5px 10px;">
+                ${Array.from({ length: 17 }, (_, i) => `<option value="${i}" ${state.quizFretMax === i ? "selected" : ""}>${i}</option>`).join("")}
+              </select>
+            </label>` : ""}
+        </div>` : "";
       const isAdvanced = isShapeQuiz && state.quizLevel >= 3;
       const avgSec = state.quizTimedCount > 0 ? (state.quizTotalTimeMs / state.quizTimedCount / 1000).toFixed(1) : "0.0";
 
@@ -1399,6 +1483,7 @@ window.MusicTrainerBoard = (() => {
             <div class="mt-voicing-grid">
               ${drills.map(d => `<button type="button" class="mt-voicing-pill ${state.quizType === d.id ? "active" : ""}" data-quiztype="${d.id}">${d.label}</button>`).join("")}
             </div>
+            ${fretRangeFilterHtml}
             ${isShapeQuiz ? `
               <div class="mt-action-row">
                 ${qualityFilterHtml}
@@ -1666,6 +1751,9 @@ window.MusicTrainerBoard = (() => {
     const qGrpBtn = e.target.closest("[data-qtgroup]");
     if (qGrpBtn) { state.quizTriadGroup = qGrpBtn.dataset.qtgroup; generateQuizQuestion(); renderAll(); return; }
 
+    const qFretModeBtn = e.target.closest("[data-qfretmode]");
+    if (qFretModeBtn) { state.quizFretMode = qFretModeBtn.dataset.qfretmode; generateQuizQuestion(); renderAll(); return; }
+
     const qLvlBtn = e.target.closest("[data-qlevel]");
     if (qLvlBtn) { state.quizLevel = Number(qLvlBtn.dataset.qlevel); generateQuizQuestion(); renderAll(); return; }
 
@@ -1708,9 +1796,13 @@ window.MusicTrainerBoard = (() => {
     if (hitTarget && state.mode === "quiz" && state.quizType === "strike_note" && state.quizQuestion) {
       const s = Number(hitTarget.dataset.hitS), f = Number(hitTarget.dataset.hitF);
       const pc = (STRING_TUNING[s] + f) % 12;
-      const isCorrect = s === state.quizQuestion.targetS && pc === state.quizQuestion.targetPc;
+      const fMin = state.quizFretMode === "range" ? Math.min(state.quizFretMin, state.quizFretMax) : 0;
+      const fMax = state.quizFretMode === "range" ? Math.max(state.quizFretMin, state.quizFretMax) : 16;
+      const inRange = f >= fMin && f <= fMax;
+      const isCorrect = s === state.quizQuestion.targetS && pc === state.quizQuestion.targetPc && inRange;
       state.quizQuestion.markers = Array.of({ s, fret: f, isRoot: isCorrect, text: NOTES[pc] });
-      const failMsg = `You hit ${NOTES[pc]} on String ${s + 1} — look for ${NOTES[state.quizQuestion.targetPc]} on String ${state.quizQuestion.targetS + 1}`;
+      const rangeNote = state.quizFretMode === "range" ? ` within frets ${fMin}–${fMax}` : "";
+      const failMsg = `You hit ${NOTES[pc]} on String ${s + 1} (Fret ${f}) — look for ${NOTES[state.quizQuestion.targetPc]} on String ${state.quizQuestion.targetS + 1}${rangeNote}`;
       finalizeQuizResult(isCorrect, failMsg);
       return;
     }
@@ -1790,6 +1882,14 @@ window.MusicTrainerBoard = (() => {
     } else if (e.target.id === "quiz-interval-select") {
       state.quizIntervalSec = Number(e.target.value);
       if (state.quizTimerActive) startQuizCountdown();
+    } else if (e.target.id === "quiz-fret-min") {
+      state.quizFretMin = Number(e.target.value);
+      generateQuizQuestion();
+      renderAll();
+    } else if (e.target.id === "quiz-fret-max") {
+      state.quizFretMax = Number(e.target.value);
+      generateQuizQuestion();
+      renderAll();
     }
   });
 

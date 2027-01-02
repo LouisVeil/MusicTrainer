@@ -346,13 +346,17 @@ window.MusicTrainerBoard = (() => {
     quizFeedback: null,
     practiceCategory: "progressions", // progressions | runs | arpeggios
     progName: "I - IV - V (Classic Rock / Blues)",
-    progStyle: "barre",               // barre | triad1 | triad2 | triad3
-    runType: "triads_form",           // triads_form | caged_walk | scale_run | octave_sprint
-    runGroup: "1",                    // "1" | "2" | "3" | "all"
+    progStyle: "open",                // open | caged_zone | caged_shape | triads
+    progCagedShape: "E",              // C | A | G | E | D
+    progTriadGroup: "1",              // "1" | "2" | "3" | "4" | "all"
+    runType: "triads_form",           // triads_form | caged_walk | octave_sprint
+    runQuality: "major",              // major | minor
+    runGroup: "1",                    // "1" | "2" | "3" | "4" | "all"
     arpForm: "C",                     // C | A | G | E | D
-    arpFamily: "Triad",               // Triad | Basic | Pentatonic
+    arpFamily: "Chords",              // Chords | Pentatonic | Diatonic
     arpPatternId: "arp_maj",
     arpDirection: "asc",              // asc | desc
+    arpLoopMode: "1",                 // 1 (Single) | loop
     arpSubdiv: 1,                     // 1 (Quarter) | 2 (Eighth)
     metronomeOn: false,
     metroTimer: null,
@@ -362,6 +366,7 @@ window.MusicTrainerBoard = (() => {
     bpm: 90,
     isPlaying: false,
     playTimer: null
+  };
 
   function getVoicingsForCategory(cat, quality, rootIdx) {
     if (cat === "Open") {
@@ -420,17 +425,58 @@ window.MusicTrainerBoard = (() => {
 
   function getProgressionSteps() {
     const template = PROGRESSIONS[state.progName] || PROGRESSIONS["I - IV - V (Classic Rock / Blues)"];
-    return template.map(item => {
+    const keyAnchorFret = (state.root + 7) % 12 || 5;
+    const shapeIdxMap = { C: 0, A: 1, G: 2, E: 3, D: 4 };
+
+    return template.map((item, idx) => {
       const chordRoot = (state.root + item.offset) % 12;
-      const chordName = `${NOTES[chordRoot]}${item.minor ? "m" : ""}`;
+      const rootName = NOTES[chordRoot];
+      const chordName = `${rootName}${item.minor ? "m" : ""}`;
       let voicing;
-      if (state.progStyle.startsWith("triad")) {
-        const gNum = Number(state.progStyle.replace("triad", ""));
+
+      if (state.progStyle === "triads") {
+        const gNum = state.progTriadGroup === "all" ? ((idx % 4) + 1) : Number(state.progTriadGroup);
         voicing = buildTriadVoicing(chordRoot, item.minor, gNum, item.triadInv);
+      } else if (state.progStyle === "open") {
+        const openPool = OPEN_SHAPES[item.minor ? "minor" : "major"] || {};
+        if (openPool[rootName]) {
+          voicing = openPool[rootName].at(0);
+        } else {
+          const pool = item.minor ? CAGED_SHAPES.minor : CAGED_SHAPES.major;
+          const tpl = pool.at(3);
+          const shift = (chordRoot - tpl.baseRoot + 12) % 12;
+          voicing = {
+            label: `${chordName} (${tpl.label})`,
+            frets: tpl.offsets.map(o => (o === null ? null : o + shift)),
+            fingers: tpl.fingers
+          };
+        }
+      } else if (state.progStyle === "caged_zone") {
+        const pool = item.minor ? CAGED_SHAPES.minor : CAGED_SHAPES.major;
+        let best = null;
+        let bestDist = 999;
+        pool.forEach(tpl => {
+          let shift = (chordRoot - tpl.baseRoot + 12) % 12;
+          if (shift === 0) shift = 12;
+          const fretted = tpl.offsets.filter(o => o !== null).map(o => o + shift);
+          const avgFret = fretted.reduce((a, b) => a + b, 0) / fretted.length;
+          const dist = Math.abs(avgFret - keyAnchorFret);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = {
+              label: `${chordName} (${tpl.label})`,
+              frets: tpl.offsets.map(o => (o === null ? null : o + shift)),
+              fingers: tpl.fingers
+            };
+          }
+        });
+        voicing = best;
       } else {
         const pool = item.minor ? CAGED_SHAPES.minor : CAGED_SHAPES.major;
-        const tpl = pool.at(3); // E-shape barre
-        const shift = (chordRoot - tpl.baseRoot + 12) % 12;
+        const tplIdx = shapeIdxMap[state.progCagedShape] ?? 3;
+        const tpl = pool.at(tplIdx);
+        let shift = (chordRoot - tpl.baseRoot + 12) % 12;
+        if (shift === 0) shift = 12;
         voicing = {
           label: `${chordName} (${tpl.label})`,
           frets: tpl.offsets.map(o => (o === null ? null : o + shift)),
@@ -441,29 +487,32 @@ window.MusicTrainerBoard = (() => {
     });
   }
 
-    function buildArpeggioZoneSteps() {
-    // Anchor root string (0=e..5=E), starting finger, and 4-fret window offset for C (root=0)
+  function buildArpeggioZoneSteps() {
+    // Master CAGED closed-position anchors & full 5-fret Diatonic spans (for C = 0)
+    // Chords & Pentatonic are strict subsets of these exact string/fret positions
     const formSpecs = {
-      C: { anchorStr: 4, anchorFinger: "4", baseRootFret: 3, minOffset: -3, maxOffset: 0 },
-      A: { anchorStr: 4, anchorFinger: "2", baseRootFret: 0, minOffset: -1, maxOffset: 2 },
-      G: { anchorStr: 5, anchorFinger: "4", baseRootFret: 3, minOffset: -3, maxOffset: 0 },
-      E: { anchorStr: 5, anchorFinger: "2", baseRootFret: 0, minOffset: -1, maxOffset: 3 },
-      D: { anchorStr: 3, anchorFinger: "2", baseRootFret: 0, minOffset: -1, maxOffset: 3 }
+      C: { anchorStr: 4, anchorFinger: "4", baseRootFret: 3, minOffset: -3, maxOffset: 1 },
+      A: { anchorStr: 4, anchorFinger: "2", baseRootFret: 3, minOffset: -1, maxOffset: 3 },
+      G: { anchorStr: 5, anchorFinger: "4", baseRootFret: 8, minOffset: -4, maxOffset: 0 },
+      E: { anchorStr: 5, anchorFinger: "2", baseRootFret: 8, minOffset: -1, maxOffset: 3 },
+      D: { anchorStr: 3, anchorFinger: "2", baseRootFret: 10, minOffset: -1, maxOffset: 3 }
     };
 
     const spec = formSpecs[state.arpForm] || formSpecs.C;
     let anchorFret = (spec.baseRootFret + state.root) % 12;
-    if (anchorFret + spec.minOffset < 0) anchorFret += 12;
+    // Closed-position rule: never allow minFret <= 0 (open strings); shift +12 frets up
+    while (anchorFret + spec.minOffset < 1) anchorFret += 12;
 
-    const minFret = Math.max(0, anchorFret + spec.minOffset);
-    const maxFret = Math.min(15, anchorFret + spec.maxOffset);
+    const minFret = anchorFret + spec.minOffset;
+    const maxFret = anchorFret + spec.maxOffset;
 
-    const famList = SCALES[state.arpFamily] || SCALES.Triad;
+    const famKey = state.arpFamily === "Chords" ? "Triad" : state.arpFamily === "Diatonic" ? "Basic" : "Pentatonic";
+    const famList = SCALES[famKey] || SCALES.Triad;
     const pat = famList.find(x => x.id === state.arpPatternId) || famList.at(0);
     const allowedPcs = new Set(pat.intervals.map(iv => (state.root + iv) % 12));
 
-    // Collect all pattern notes inside the CAGED zone ordered low-to-high pitch
-    const zoneNotes = new Array();
+    // Collect notes inside the master CAGED zone ordered low-to-high pitch (preferring higher strings for unison pitches)
+    const noteMap = new Map();
     for (let s = 5; s >= 0; s--) {
       for (let f = minFret; f <= maxFret; f++) {
         const midi = STRING_TUNING[s] + f;
@@ -472,16 +521,15 @@ window.MusicTrainerBoard = (() => {
           let finger = "";
           if (s === spec.anchorStr && f === anchorFret) {
             finger = spec.anchorFinger;
-          } else if (f === 0) {
-            finger = "0";
           } else {
             const rel = f - minFret + 1;
             finger = String(Math.min(4, Math.max(1, rel)));
           }
-          zoneNotes.push({ s, fret: f, midi, isRoot: pc === state.root, finger });
+          noteMap.set(midi, { s, fret: f, midi, isRoot: pc === state.root, finger });
         }
       }
     }
+    const zoneNotes = Array.from(noteMap.values()).sort((a, b) => a.midi - b.midi);
 
     if (!zoneNotes.length) return new Array();
 
@@ -507,7 +555,7 @@ window.MusicTrainerBoard = (() => {
       text: getMarkerText(n.s, n.fret, n.finger)
     }));
 
-    return ordered.map(n => {
+    const noteSteps = ordered.map(n => {
       const frets = [null, null, null, null, null, null];
       frets[n.s] = n.fret;
       const activeMarker = {
@@ -522,9 +570,48 @@ window.MusicTrainerBoard = (() => {
       return {
         pillLabel: `${labelTxt} (S${n.s + 1})`,
         markers,
-        voicing: { frets }
+        voicing: { frets },
+        beatMult: 1
       };
     });
+
+    if (state.arpLoopMode === "1") {
+      const isMinPat = pat.id.includes("min") || pat.id.includes("m7") || pat.id === "aeolian" || pat.id === "dorian" || pat.id === "phrygian" || pat.id === "harmonic_min" || pat.id === "blues";
+      const chordPool = isMinPat ? CAGED_SHAPES.minor : CAGED_SHAPES.major;
+      const formIdx = { C: 0, A: 1, G: 2, E: 3, D: 4 }[state.arpForm] ?? 0;
+      const tpl = chordPool.at(formIdx);
+      let shift = (state.root - tpl.baseRoot + 12) % 12;
+      while (shift === 0 || tpl.offsets.some(o => o !== null && o + shift < 1)) shift += 12;
+
+      const chordFrets = tpl.offsets.map(o => (o === null ? null : o + shift));
+      const fullChordMarkers = new Array();
+      for (let s = 0; s < 6; s++) {
+        const f = chordFrets[s];
+        if (f === null || f === undefined) {
+          fullChordMarkers.push({ s, fret: null, muted: true });
+        } else {
+          const pc = (STRING_TUNING[s] + f) % 12;
+          fullChordMarkers.push({ s, fret: f, isRoot: pc === state.root, ghost: false, text: getMarkerText(s, f, tpl.fingers[s]) });
+        }
+      }
+
+      const startStrumStep = {
+        pillLabel: "Chord Strum",
+        markers: fullChordMarkers,
+        voicing: { frets: chordFrets },
+        beatMult: 2
+      };
+      const endStrumStep = {
+        pillLabel: "Chord Strum",
+        markers: fullChordMarkers,
+        voicing: { frets: chordFrets },
+        beatMult: 1,
+        preDelayMult: 2
+      };
+      return Array.of(startStrumStep).concat(noteSteps, Array.of(endStrumStep));
+    }
+
+    return noteSteps;
   }
 
   function getPracticeSteps() {
@@ -548,13 +635,14 @@ window.MusicTrainerBoard = (() => {
     }
 
     const steps = new Array();
-    const groups = state.runGroup === "all" ? Array.of(1, 2, 3) : Array.of(Number(state.runGroup));
+        const groups = state.runGroup === "all" ? Array.of(1, 2, 3, 4) : Array.of(Number(state.runGroup));
+    const isMinor = state.runQuality === "minor";
 
     if (state.runType === "triads_form") {
       const invLabels = ["Root", "1st Inv", "2nd Inv", "1st Inv", "Root"];
       groups.forEach(g => {
         Array.of(0, 1, 2, 1, 0).forEach((inv, idx) => {
-          const v = buildTriadVoicing(state.root, false, g, inv);
+          const v = buildTriadVoicing(state.root, isMinor, g, inv);
           const markers = v.frets.map((f, s) =>
             f === null ? { s, fret: null, muted: true } : { s, fret: f, isRoot: (STRING_TUNING[s] + f) % 12 === state.root, text: getMarkerText(s, f, v.fingers[s]) }
           );
@@ -562,7 +650,8 @@ window.MusicTrainerBoard = (() => {
         });
       });
     } else if (state.runType === "caged_walk") {
-      CAGED_SHAPES.major.forEach(tpl => {
+      const pool = isMinor ? CAGED_SHAPES.minor : CAGED_SHAPES.major;
+      pool.forEach(tpl => {
         const shift = (state.root - tpl.baseRoot + 12) % 12;
         const frets = tpl.offsets.map(o => (o === null ? null : o + shift));
         const markers = frets.map((f, s) =>
@@ -570,22 +659,9 @@ window.MusicTrainerBoard = (() => {
         );
         steps.push({ pillLabel: tpl.label, markers, voicing: { frets } });
       });
-    } else if (state.runType === "scale_run") {
-      const sc = SCALES.Basic.at(0);
-      const strList = state.runGroup === "all" ? Array.of(5, 4, 3, 2, 1, 0) : groups.at(0) === 1 ? Array.of(2, 1, 0) : groups.at(0) === 2 ? Array.of(3, 2, 1) : Array.of(4, 3, 2);
-      strList.forEach(s => {
-        for (let f = 0; f <= 12; f++) {
-          const pc = (STRING_TUNING[s] + f) % 12;
-          if (sc.intervals.includes((pc - state.root + 12) % 12)) {
-            const frets = [null, null, null, null, null, null];
-            frets[s] = f;
-            steps.push({ pillLabel: `${NOTES[pc]} (S${s + 1})`, markers: Array.of({ s, fret: f, isRoot: pc === state.root, text: getMarkerText(s, f, "") }), voicing: { frets } });
-          }
-        }
-      });
     } else if (state.runType === "octave_sprint") {
       for (let s = 5; s >= 0; s--) {
-        for (let f = 0; f <= 15; f++) {
+        for (let f = 0; f <= 16; f++) {
           if ((STRING_TUNING[s] + f) % 12 === state.root) {
             const frets = [null, null, null, null, null, null];
             frets[s] = f;
@@ -642,16 +718,24 @@ window.MusicTrainerBoard = (() => {
   }
 
   function getCagedWindow(rootIdx, formLetter) {
-    // Anchor fret of each CAGED form for C (root = 0), shifted by rootIdx
-    const anchors = { C: 0, A: 3, G: 5, E: 8, D: 10 };
-    let startFret = ((anchors[formLetter] || 0) + rootIdx) % 12;
-    if (startFret === 0) startFret = 1;
-    const endFret = Math.min(15, startFret + 4);
+    const formSpecs = {
+      C: { baseRootFret: 3, minOffset: -3, maxOffset: 1 },
+      A: { baseRootFret: 3, minOffset: -1, maxOffset: 3 },
+      G: { baseRootFret: 8, minOffset: -4, maxOffset: 0 },
+      E: { baseRootFret: 8, minOffset: -1, maxOffset: 3 },
+      D: { baseRootFret: 10, minOffset: -1, maxOffset: 3 }
+    };
+    const spec = formSpecs[formLetter] || formSpecs.C;
+    let anchorFret = (spec.baseRootFret + rootIdx) % 12;
+    while (anchorFret + spec.minOffset < 1) anchorFret += 12;
+
+    const startFret = anchorFret + spec.minOffset;
+    const endFret = Math.min(16, anchorFret + spec.maxOffset);
     return { startFret, endFret, label: `${formLetter}-Form Zone` };
   }
 
   function renderHorizontalNeck(markers) {
-    const numFrets = 15, leftPad = 68, rightPad = 18, topPad = 18, bottomPad = 32;
+    const numFrets = 16, leftPad = 68, rightPad = 18, topPad = 18, bottomPad = 32;
     const stringGap = 23, fretWidth = 48;
     const gridW = numFrets * fretWidth, gridH = 5 * stringGap;
     const totalW = leftPad + gridW + rightPad, totalH = topPad + gridH + bottomPad;
@@ -714,9 +798,12 @@ window.MusicTrainerBoard = (() => {
         return;
       }
       const cx = m.fret === 0 ? leftPad - 18 : leftPad + (m.fret - 0.5) * fretWidth;
-      const op = m.ghost ? ` opacity="0.24"` : "";
-      svg += `<circle cx="${cx}" cy="${cy}" r="10.8" fill="${m.isRoot ? "#d9581e" : "#1e56d9"}"${op} />`;
-      svg += `<text x="${cx}" y="${cy + 3.8}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff"${op}>${m.text || ""}</text>`;
+      const fillCol = m.ghost
+        ? (m.isRoot ? "#f4b99d" : "#9db6f0")
+        : (m.isRoot ? "#d9581e" : "#1e56d9");
+      const textCol = m.ghost ? "#18202c" : "#ffffff";
+      svg += `<circle cx="${cx}" cy="${cy}" r="10.8" fill="${fillCol}" />`;
+      svg += `<text x="${cx}" y="${cy + 3.8}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${textCol}">${m.text || ""}</text>`;
     });
 
     svg += `</svg>`;
@@ -1103,7 +1190,7 @@ window.MusicTrainerBoard = (() => {
   function stopPlayback() {
     state.isPlaying = false;
     if (state.playTimer) {
-      clearInterval(state.playTimer);
+      clearTimeout(state.playTimer);
       state.playTimer = null;
     }
     stopMetronome();
@@ -1113,22 +1200,35 @@ window.MusicTrainerBoard = (() => {
     stopPlayback();
     state.isPlaying = true;
     if (state.metronomeOn) startMetronome();
-    const isArp = state.practiceCategory === "arpeggios";
-    const stepMs = isArp
-      ? Math.round(60000 / state.bpm / state.arpSubdiv)
-      : Math.round(60000 / state.bpm) * 2;
+    const baseStepMs = Math.round(60000 / state.bpm / (state.practiceCategory === "arpeggios" ? state.arpSubdiv : 1));
 
-    const tick = () => {
+    const scheduleStep = () => {
       if (!state.isPlaying) return;
       const steps = getPracticeSteps();
       if (!steps.length) return;
-      const current = steps[state.practiceStep % steps.length];
-      renderAll();
-      if (state.practiceSound && current.voicing) strumVoicing(current.voicing);
-      state.practiceStep = (state.practiceStep + 1) % steps.length;
+
+      if (state.practiceCategory === "arpeggios" && state.arpLoopMode === "1" && state.practiceStep >= steps.length) {
+        stopPlayback();
+        state.practiceStep = 0;
+        renderAll();
+        return;
+      }
+
+      const idx = state.practiceStep % steps.length;
+      const current = steps[idx];
+      const preDelayMs = (current.preDelayMult ? (current.preDelayMult - 1) * baseStepMs : 0);
+
+      state.playTimer = setTimeout(() => {
+        if (!state.isPlaying) return;
+        renderAll();
+        if (state.practiceSound && current.voicing) strumVoicing(current.voicing);
+        state.practiceStep = idx + 1;
+        const holdMs = baseStepMs * (current.beatMult || 1);
+        state.playTimer = setTimeout(scheduleStep, holdMs);
+      }, preDelayMs);
     };
-    tick();
-    state.playTimer = setInterval(tick, stepMs);
+
+    scheduleStep();
     renderControls();
   }
 
@@ -1341,12 +1441,7 @@ window.MusicTrainerBoard = (() => {
       const activeIdx = steps.length ? state.practiceStep % steps.length : 0;
 
       const transportHtml = `
-        <div class="mt-action-row" style="justify-content: space-between;">
-          <div class="mt-radio-group" role="radiogroup" aria-label="Practice Category">
-            <button type="button" class="mt-radio-pill ${state.practiceCategory === "progressions" ? "active" : ""}" data-pcat="progressions"><span class="mt-dot"></span>Chord Progressions</button>
-            <button type="button" class="mt-radio-pill ${state.practiceCategory === "runs" ? "active" : ""}" data-pcat="runs"><span class="mt-dot"></span>Fretboard Runs</button>
-            <button type="button" class="mt-radio-pill ${state.practiceCategory === "arpeggios" ? "active" : ""}" data-pcat="arpeggios"><span class="mt-dot"></span>Arpeggios</button>
-          </div>
+        <div class="mt-action-row" style="justify-content: flex-end;">
           <div class="mt-action-row">
             <button type="button" class="mt-btn ${state.metronomeOn ? "active" : ""}" id="practice-metro">🥁 Metronome</button>
             <button type="button" class="mt-btn ${state.practiceSound ? "active" : ""}" id="practice-sound">${state.practiceSound ? "🔊 Sound" : "🔇 Muted"}</button>
@@ -1355,65 +1450,105 @@ window.MusicTrainerBoard = (() => {
             <button type="button" class="mt-btn" id="practice-auto">${state.isPlaying ? "■ Stop" : "▶ Auto"}</button>
             <label class="mt-slider-wrap">BPM: <span id="bpm-val">${state.bpm}</span><input type="range" id="bpm-slider" min="40" max="160" value="${state.bpm}" /></label>
           </div>
+        </div>
+        <hr style="border:none;border-top:1px solid var(--mt-border);margin:2px 0;" />
+        <div class="mt-action-row">
+          <div class="mt-radio-group" role="radiogroup" aria-label="Practice Category">
+            <button type="button" class="mt-radio-pill ${state.practiceCategory === "progressions" ? "active" : ""}" data-pcat="progressions"><span class="mt-dot"></span>Chord Progressions</button>
+            <button type="button" class="mt-radio-pill ${state.practiceCategory === "arpeggios" ? "active" : ""}" data-pcat="arpeggios"><span class="mt-dot"></span>Arpeggios</button>
+            <button type="button" class="mt-radio-pill ${state.practiceCategory === "runs" ? "active" : ""}" data-pcat="runs"><span class="mt-dot"></span>Neck Walks</button>
+          </div>
         </div>`;
 
       let middleHtml = "";
       if (state.practiceCategory === "progressions") {
         const progNames = Object.keys(PROGRESSIONS);
         const styles = Array.of(
-          { id: "barre", label: "E-Shape Barre" },
-          { id: "triad1", label: "Voice-Led Triads G1 (1-2-3)" },
-          { id: "triad2", label: "Voice-Led Triads G2 (2-3-4)" },
-          { id: "triad3", label: "Voice-Led Triads G3 (3-4-5)" }
+          { id: "open", label: "Chords" },
+          { id: "caged_zone", label: "CAGED in Zone" },
+          { id: "caged_shape", label: "CAGED in Shape" },
+          { id: "triads", label: "Triads" }
         );
+        const forms = Array.of("C", "A", "G", "E", "D");
+        const groups = Array.of(
+          { id: "1", label: "Group 1 (1-2-3)" },
+          { id: "2", label: "Group 2 (2-3-4)" },
+          { id: "3", label: "Group 3 (3-4-5)" },
+          { id: "4", label: "Group 4 (4-5-6)" },
+          { id: "all", label: "All" }
+        );
+
+        let subRowHtml = "";
+        if (state.progStyle === "caged_shape") {
+          subRowHtml = `
+            <div class="mt-voicing-grid">
+              ${forms.map(fm => `<button type="button" class="mt-voicing-pill ${state.progCagedShape === fm ? "active" : ""}" data-progcaged="${fm}">${fm} Shape</button>`).join("")}
+            </div>`;
+        } else if (state.progStyle === "triads") {
+          subRowHtml = `
+            <div class="mt-voicing-grid">
+              ${groups.map(g => `<button type="button" class="mt-voicing-pill ${state.progTriadGroup === g.id ? "active" : ""}" data-progtgroup="${g.id}">${g.label}</button>`).join("")}
+            </div>`;
+        }
+
         middleHtml = `
           <select class="mt-select" id="prog-select">
             ${progNames.map(p => `<option value="${p}" ${state.progName === p ? "selected" : ""}>${p}</option>`).join("")}
           </select>
           <div class="mt-voicing-grid">
             ${styles.map(st => `<button type="button" class="mt-voicing-pill ${state.progStyle === st.id ? "active" : ""}" data-progstyle="${st.id}">${st.label}</button>`).join("")}
-          </div>`;
-      } else {
+          </div>
+          ${subRowHtml}`;
+      } else if (state.practiceCategory === "runs") {
         const runs = Array.of(
           { id: "triads_form", label: "Triads by Form (Inversions)" },
           { id: "caged_walk", label: "CAGED Neck Walk" },
-          { id: "scale_run", label: "Scale Box Run" },
           { id: "octave_sprint", label: "Octave Root Sprint" }
         );
         const grps = Array.of(
           { id: "1", label: "Group 1 (1-2-3)" },
           { id: "2", label: "Group 2 (2-3-4)" },
           { id: "3", label: "Group 3 (3-4-5)" },
+          { id: "4", label: "Group 4 (4-5-6)" },
           { id: "all", label: "All Groups" }
         );
+        const qualToggle = state.runType !== "octave_sprint" ? `
+          <div class="mt-radio-group" role="radiogroup" aria-label="Walk Quality">
+            <button type="button" class="mt-radio-pill ${state.runQuality === "major" ? "active" : ""}" data-runqual="major"><span class="mt-dot"></span>Major</button>
+            <button type="button" class="mt-radio-pill ${state.runQuality === "minor" ? "active" : ""}" data-runqual="minor"><span class="mt-dot"></span>Minor</button>
+          </div>` : "";
+
         middleHtml = `
-          <div class="mt-voicing-grid">
-            ${runs.map(r => `<button type="button" class="mt-voicing-pill ${state.runType === r.id ? "active" : ""}" data-runtype="${r.id}">${r.label}</button>`).join("")}
+          <div class="mt-action-row" style="justify-content: space-between;">
+            <div class="mt-voicing-grid">
+              ${runs.map(r => `<button type="button" class="mt-voicing-pill ${state.runType === r.id ? "active" : ""}" data-runtype="${r.id}">${r.label}</button>`).join("")}
+            </div>
+            ${qualToggle}
           </div>
-          ${state.runType !== "caged_walk" && state.runType !== "octave_sprint" ? `
+          ${state.runType === "triads_form" ? `
             <div class="mt-voicing-grid">
               ${grps.map(g => `<button type="button" class="mt-voicing-pill ${state.runGroup === g.id ? "active" : ""}" data-rungroup="${g.id}">${g.label}</button>`).join("")}
             </div>` : ""}`;
       } else if (state.practiceCategory === "arpeggios") {
         const forms = Array.of("C", "A", "G", "E", "D");
-        const families = Array.of("Triad", "Basic", "Pentatonic");
-        const patList = SCALES[state.arpFamily] || SCALES.Triad;
+        const families = Array.of("Chords", "Pentatonic", "Diatonic");
+        const famKey = state.arpFamily === "Chords" ? "Triad" : state.arpFamily === "Diatonic" ? "Basic" : "Pentatonic";
+        const patList = SCALES[famKey] || SCALES.Triad;
         if (!patList.find(p => p.id === state.arpPatternId)) state.arpPatternId = patList.at(0).id;
 
         middleHtml = `
           <div class="mt-action-row" style="justify-content: space-between;">
-            <div class="mt-action-row">
-              <div class="mt-voicing-grid">
-                ${forms.map(fm => `<button type="button" class="mt-voicing-pill ${state.arpForm === fm ? "active" : ""}" data-arpform="${fm}">${fm} Shape</button>`).join("")}
-              </div>
-              <div class="mt-radio-group" role="radiogroup" aria-label="Pattern Family">
-                ${families.map(fam => `<button type="button" class="mt-radio-pill ${state.arpFamily === fam ? "active" : ""}" data-arpfam="${fam}"><span class="mt-dot"></span>${fam}</button>`).join("")}
-              </div>
+            <div class="mt-radio-group" role="radiogroup" aria-label="Pattern Family">
+              ${families.map(fam => `<button type="button" class="mt-radio-pill ${state.arpFamily === fam ? "active" : ""}" data-arpfam="${fam}"><span class="mt-dot"></span>${fam}</button>`).join("")}
             </div>
             <div class="mt-action-row">
               <div class="mt-radio-group" role="radiogroup" aria-label="Direction">
                 <button type="button" class="mt-radio-pill ${state.arpDirection === "asc" ? "active" : ""}" data-arpdir="asc"><span class="mt-dot"></span>Asc</button>
                 <button type="button" class="mt-radio-pill ${state.arpDirection === "desc" ? "active" : ""}" data-arpdir="desc"><span class="mt-dot"></span>Desc</button>
+              </div>
+              <div class="mt-radio-group" role="radiogroup" aria-label="Loop Mode">
+                <button type="button" class="mt-radio-pill ${state.arpLoopMode === "1" ? "active" : ""}" data-arploop="1"><span class="mt-dot"></span>Single</button>
+                <button type="button" class="mt-radio-pill ${state.arpLoopMode === "loop" ? "active" : ""}" data-arploop="loop"><span class="mt-dot"></span>Loop</button>
               </div>
               <div class="mt-radio-group" role="radiogroup" aria-label="Subdivision">
                 <button type="button" class="mt-radio-pill ${state.arpSubdiv === 1 ? "active" : ""}" data-arpsub="1"><span class="mt-dot"></span>♩ 1/4</button>
@@ -1422,14 +1557,17 @@ window.MusicTrainerBoard = (() => {
             </div>
           </div>
           <div class="mt-voicing-grid">
+            ${forms.map(fm => `<button type="button" class="mt-voicing-pill ${state.arpForm === fm ? "active" : ""}" data-arpform="${fm}">${fm} Shape</button>`).join("")}
+          </div>
+          <div class="mt-voicing-grid">
             ${patList.map(pt => `<button type="button" class="mt-voicing-pill ${state.arpPatternId === pt.id ? "active" : ""}" data-arppat="${pt.id}">${pt.label}</button>`).join("")}
           </div>`;
       }
 
-      const cardsHtml = `
+      const cardsHtml = state.practiceCategory === "progressions" ? `
         <div class="mt-voicing-grid">
           ${steps.map((st, idx) => `<button type="button" class="mt-voicing-pill ${activeIdx === idx ? "active" : ""}" data-pstep="${idx}">${st.pillLabel}</button>`).join("")}
-        </div>`;
+        </div>` : "";
 
       container.innerHTML = transportHtml + middleHtml + cardsHtml;
     }
@@ -1587,6 +1725,8 @@ window.MusicTrainerBoard = (() => {
     if (arpPatBtn) { stopPlayback(); state.arpPatternId = arpPatBtn.dataset.arppat; state.practiceStep = 0; renderAll(); return; }
     const arpDirBtn = e.target.closest("[data-arpdir]");
     if (arpDirBtn) { stopPlayback(); state.arpDirection = arpDirBtn.dataset.arpdir; state.practiceStep = 0; renderAll(); return; }
+    const arpLoopBtn = e.target.closest("[data-arploop]");
+    if (arpLoopBtn) { stopPlayback(); state.arpLoopMode = arpLoopBtn.dataset.arploop; state.practiceStep = 0; renderAll(); return; }
     const arpSubBtn = e.target.closest("[data-arpsub]");
     if (arpSubBtn) { state.arpSubdiv = Number(arpSubBtn.dataset.arpsub); if (state.isPlaying) startPlayExercise(); else renderControls(); return; }
     if (e.target.id === "practice-metro") {
@@ -1598,8 +1738,14 @@ window.MusicTrainerBoard = (() => {
     }
     const progStyleBtn = e.target.closest("[data-progstyle]");
     if (progStyleBtn) { state.progStyle = progStyleBtn.dataset.progstyle; renderAll(); return; }
+    const progCagedBtn = e.target.closest("[data-progcaged]");
+    if (progCagedBtn) { state.progCagedShape = progCagedBtn.dataset.progcaged; renderAll(); return; }
+    const progTGrpBtn = e.target.closest("[data-progtgroup]");
+    if (progTGrpBtn) { state.progTriadGroup = progTGrpBtn.dataset.progtgroup; renderAll(); return; }
     const runTypeBtn = e.target.closest("[data-runtype]");
     if (runTypeBtn) { stopPlayback(); state.runType = runTypeBtn.dataset.runtype; state.practiceStep = 0; renderAll(); return; }
+    const runQualBtn = e.target.closest("[data-runqual]");
+    if (runQualBtn) { stopPlayback(); state.runQuality = runQualBtn.dataset.runqual; state.practiceStep = 0; renderAll(); return; }
     const runGrpBtn = e.target.closest("[data-rungroup]");
     if (runGrpBtn) { stopPlayback(); state.runGroup = runGrpBtn.dataset.rungroup; state.practiceStep = 0; renderAll(); return; }
     const pStepBtn = e.target.closest("[data-pstep]");
